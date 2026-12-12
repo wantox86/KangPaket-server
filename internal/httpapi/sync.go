@@ -147,6 +147,10 @@ func (h *syncHandler) push(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	res, err := h.store.Push(r.Context(), UserID(r.Context()), items)
+	if errors.Is(err, syncstore.ErrQuotaExceeded) {
+		writeError(w, http.StatusRequestEntityTooLarge, "quota_exceeded")
+		return
+	}
 	if err != nil {
 		h.log.Error("sync push", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error")

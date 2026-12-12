@@ -27,28 +27,32 @@ func testHasher(t testing.TB) *auth.Hasher {
 }
 
 func TestHashVerify(t *testing.T) {
+	ctx := context.Background()
 	h := testHasher(t)
-	enc, err := h.Hash("correct horse battery")
+	enc, err := h.Hash(ctx, "correct horse battery")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(enc, "$argon2id$v=19$m=1024,t=1,p=1$") {
 		t.Fatalf("unexpected format: %q", enc)
 	}
-	if !h.Verify("correct horse battery", enc) {
-		t.Fatal("correct password rejected")
+	if ok, err := h.Verify(ctx, "correct horse battery", enc); err != nil || !ok {
+		t.Fatalf("correct password rejected: ok=%v err=%v", ok, err)
 	}
-	if h.Verify("wrong", enc) {
-		t.Fatal("wrong password accepted")
+	if ok, err := h.Verify(ctx, "wrong", enc); err != nil || ok {
+		t.Fatalf("wrong password accepted: ok=%v err=%v", ok, err)
 	}
-	enc2, _ := h.Hash("correct horse battery")
+	enc2, err := h.Hash(ctx, "correct horse battery")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if enc == enc2 {
 		t.Fatal("salt must be random per hash")
 	}
 	for _, bad := range []string{"", "plain", "$argon2id$v=19$m=1,t=1$x$y", "$bcrypt$v=19$m=1024,t=1,p=1$AAAA$AAAA",
 		"$argon2id$v=19$m=999999999,t=1,p=1$AAAA$AAAA", "$argon2id$v=19$m=1024,t=1,p=1$!!$AAAA"} {
-		if h.Verify("x", bad) {
-			t.Fatalf("malformed hash %q verified", bad)
+		if ok, err := h.Verify(ctx, "x", bad); err != nil || ok {
+			t.Fatalf("malformed hash %q verified: ok=%v err=%v", bad, ok, err)
 		}
 	}
 }

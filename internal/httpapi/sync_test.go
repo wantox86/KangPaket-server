@@ -24,7 +24,12 @@ type syncEnv struct {
 
 func newSyncEnv(t *testing.T) *syncEnv {
 	t.Helper()
-	e := newEnv(t, func(o *Options) { o.Sync = synctest.NewMemStore() })
+	return newSyncEnvWithStore(t, synctest.NewMemStore())
+}
+
+func newSyncEnvWithStore(t *testing.T, store syncstore.Store) *syncEnv {
+	t.Helper()
+	e := newEnv(t, func(o *Options) { o.Sync = store })
 	if _, err := e.svc.CreateUser(context.Background(), "bob", "passw0rd-long2", false); err != nil {
 		t.Fatal(err)
 	}
@@ -256,5 +261,74 @@ func TestSyncValidation(t *testing.T) {
 		if c := s.do("GET", "/sync/pull"+q, "", "Authorization", s.alice).Code; c != 400 {
 			t.Errorf("pull%s: got %d want 400", q, c)
 		}
+	}
+}
+
+func envItem(id string, ts int64) string {
+	return fmt.Sprintf(`{"id":%q,"name":"env","client_updated_at":%d,"payload":{"variables":{}}}`, id, ts)
+}
+
+func TestSyncItemQuota(t *testing.T) {
+	if syncstore.DefaultMaxItemsPerUser != 5000 {
+		t.Fatalf("DefaultMaxItemsPerUser = %d, want 5000", syncstore.DefaultMaxItemsPerUser)
+	}
+
+	s := newSyncEnvWithStore(t, synctest.NewMemStoreWithQuota(5))
+	id := func(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
+
+	// Below quota (2 profiles + 1 environment = 3 < 5): allowed.
+	body := `{"profiles":[` + prof(id(1), 100, `,"v":"orig"`) + `,` + prof(id(2), 100, "") + `],"environments":[` + envItem(id(3), 100) + `]}`
+	s.push(t, s.alice, body, 200)
+	if p := s.pull(t, s.alice, ""); len(p.Items) != 3 || p.Cursor != 3 {
+		t.Fatalf("below quota pull: %+v", p)
+	}
+
+	// Exceeding quota (1 update + 3 new items -> 6 > 5): rejected atomically, data unchanged.
+	over := `{"profiles":[` + prof(id(1), 200, `,"v":"mutated"`) + `,` + prof(id(4), 100, "") + `,` + prof(id(5), 100, "") + `],"environments":[` + envItem(id(6), 100) + `]}`
+	rec := s.do("POST", "/sync/push", over, "Authorization", s.alice)
+	if rec.Code != 413 || errCode(t, rec) != "quota_exceeded" {
+		t.Fatalf("over quota: got %d %s, want 413 quota_exceeded", rec.Code, rec.Body)
+	}
+	p := s.pull(t, s.alice, "")
+	if len(p.Items) != 3 || p.Cursor != 3 {
+		t.Fatalf("over quota mutated store: %+v", p)
+	}
+	for _, it := range p.Items {
+		if it.ID == id(1) && strings.Contains(string(it.Payload), "mutated") {
+			t.Fatalf("over quota partially applied update to existing item: %s", it.Payload)
+		}
+	}
+
+	// Exactly at quota (3 + 2 = 5): allowed.
+	exact := `{"profiles":[` + prof(id(4), 100, "") + `],"environments":[` + envItem(id(5), 100) + `]}`
+	s.push(t, s.alice, exact, 200)
+	if p := s.pull(t, s.alice, ""); len(p.Items) != 5 || p.Cursor != 5 {
+		t.Fatalf("at quota pull: %+v", p)
+	}
+
+	// Updating an existing item while at quota is still allowed.
+	s.push(t, s.alice, `{"profiles":[`+prof(id(1), 300, `,"v":"updated"`)+`]}`, 200)
+	if p := s.pull(t, s.alice, ""); len(p.Items) != 5 || p.Cursor != 6 {
+		t.Fatalf("update at quota pull: %+v", p)
+	}
+
+	// One more new item at quota (5 + 1 = 6 > 5): rejected, data unchanged.
+	rec = s.do("POST", "/sync/push", `{"environments":[`+envItem(id(6), 100)+`]}`, "Authorization", s.alice)
+	if rec.Code != 413 || errCode(t, rec) != "quota_exceeded" {
+		t.Fatalf("6th item: got %d %s, want 413 quota_exceeded", rec.Code, rec.Body)
+	}
+	if p := s.pull(t, s.alice, ""); len(p.Items) != 5 || p.Cursor != 6 {
+		t.Fatalf("after 6th item rejection: %+v", p)
+	}
+
+	// Quota is isolated per user: bob still has a full quota of 5.
+	bobFive := `{"profiles":[` + prof(id(1), 100, "") + `,` + prof(id(2), 100, "") + `,` + prof(id(3), 100, "") + `],"environments":[` + envItem(id(4), 100) + `,` + envItem(id(5), 100) + `]}`
+	s.push(t, s.bob, bobFive, 200)
+	if p := s.pull(t, s.bob, ""); len(p.Items) != 5 || p.Cursor != 5 {
+		t.Fatalf("bob at quota pull: %+v", p)
+	}
+	rec = s.do("POST", "/sync/push", `{"profiles":[`+prof(id(6), 100, "")+`]}`, "Authorization", s.bob)
+	if rec.Code != 413 || errCode(t, rec) != "quota_exceeded" {
+		t.Fatalf("bob 6th item: got %d %s, want 413 quota_exceeded", rec.Code, rec.Body)
 	}
 }

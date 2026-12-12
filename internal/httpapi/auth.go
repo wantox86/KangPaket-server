@@ -182,6 +182,11 @@ func (h *authHandler) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
+	if errors.Is(err, auth.ErrHasherBusy) {
+		h.log.Warn("login busy", "ip", ip, "err", err)
+		writeHasherBusy(w)
+		return
+	}
 	if err != nil {
 		h.log.Error("login", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error")
@@ -265,12 +270,24 @@ func (h *authHandler) register(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_password")
 	case errors.Is(err, auth.ErrUsernameTaken):
 		writeError(w, http.StatusConflict, "username_taken")
+	case errors.Is(err, auth.ErrHasherBusy):
+		h.log.Warn("register busy", "err", err)
+		writeHasherBusy(w)
 	case err != nil:
 		h.log.Error("register", "err", err)
 		writeError(w, http.StatusInternalServerError, "internal_error")
 	default:
 		writeJSON(w, http.StatusCreated, toUserJSON(u))
 	}
+}
+
+func writeHasherBusy(w http.ResponseWriter) {
+	secs := int(auth.DefaultHashWaitTimeout.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(secs))
+	writeError(w, http.StatusServiceUnavailable, "service_unavailable")
 }
 
 func writeError(w http.ResponseWriter, code int, msg string) {

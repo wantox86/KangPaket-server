@@ -402,3 +402,31 @@ func TestLimiterKeyBoundsLongUsernames(t *testing.T) {
 		t.Fatal("short keys unchanged")
 	}
 }
+
+func TestAuthHasherBusyReturns503WithRetryAfter(t *testing.T) {
+	e := newEnv(t, func(o *Options) { o.RegistrationEnabled = true })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	for _, tc := range []struct {
+		name, path, body string
+	}{
+		{"login existing user", "/auth/login", `{"username":"alice","password":"passw0rd-long"}`},
+		{"login unknown user", "/auth/login", `{"username":"ghost","password":"passw0rd-long"}`},
+		{"register", "/auth/register", `{"username":"newbie","password":"passw0rd-long"}`},
+	} {
+		req := httptest.NewRequest("POST", tc.path, strings.NewReader(tc.body)).WithContext(ctx)
+		req.RemoteAddr = "10.0.0.1:1234"
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s: got %d want 503: %s", tc.name, rec.Code, rec.Body)
+		}
+		if rec.Header().Get("Retry-After") == "" {
+			t.Errorf("%s: missing Retry-After header", tc.name)
+		}
+		if errCode(t, rec) != "service_unavailable" {
+			t.Errorf("%s: got error %q want service_unavailable", tc.name, errCode(t, rec))
+		}
+	}
+}
