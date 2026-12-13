@@ -5,12 +5,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 )
 
 const (
 	KindProfile     = "profile"
 	KindEnvironment = "environment"
+	// DefaultMaxItemsPerUser caps total stored items (profiles + environments) per user.
+	DefaultMaxItemsPerUser = 5000
 )
+
+// ErrQuotaExceeded is returned when a push would cause a user's total stored
+// items (profiles + environments) to exceed their quota.
+var ErrQuotaExceeded = errors.New("sync item quota exceeded")
 
 // Item is one synced record. Payload is the client's JSON, stored as sent
 // (compacted). Tombstones (Deleted) carry no payload.

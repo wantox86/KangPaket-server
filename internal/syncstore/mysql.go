@@ -8,9 +8,21 @@ import (
 	"time"
 )
 
-type MySQLStore struct{ db *sql.DB }
+type MySQLStore struct {
+	db       *sql.DB
+	maxItems int
+}
 
-func NewMySQLStore(db *sql.DB) *MySQLStore { return &MySQLStore{db: db} }
+func NewMySQLStore(db *sql.DB) *MySQLStore {
+	return NewMySQLStoreWithQuota(db, DefaultMaxItemsPerUser)
+}
+
+func NewMySQLStoreWithQuota(db *sql.DB, maxItems int) *MySQLStore {
+	if maxItems <= 0 {
+		maxItems = DefaultMaxItemsPerUser
+	}
+	return &MySQLStore{db: db, maxItems: maxItems}
+}
 
 var tables = map[string]string{KindProfile: "sync_profiles", KindEnvironment: "sync_environments"}
 
@@ -73,6 +85,8 @@ func (s *MySQLStore) Push(ctx context.Context, userID int64, items []Item) (*Pus
 	}
 	start := version
 	out := &PushResult{Results: make([]Result, 0, len(items))}
+	counted := false
+	total := 0
 	for _, in := range items {
 		table, ok := tables[in.Kind]
 		if !ok {
@@ -89,6 +103,19 @@ func (s *MySQLStore) Push(ctx context.Context, userID int64, items []Item) (*Pus
 		case Conflict:
 			r.Status, r.ServerVersion, r.Server = StatusConflict, cur.ServerVersion, cur
 		case Apply:
+			if cur == nil {
+				if !counted {
+					total, err = countItems(ctx, tx, userID)
+					if err != nil {
+						return nil, err
+					}
+					counted = true
+				}
+				total++
+				if total > s.maxItems {
+					return nil, ErrQuotaExceeded
+				}
+			}
 			version++
 			if err := upsert(ctx, tx, table, userID, in, version); err != nil {
 				return nil, err
@@ -107,6 +134,17 @@ func (s *MySQLStore) Push(ctx context.Context, userID int64, items []Item) (*Pus
 	}
 	out.Cursor = version
 	return out, nil
+}
+
+func countItems(ctx context.Context, tx *sql.Tx, userID int64) (int, error) {
+	var profiles, envs int
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sync_profiles WHERE user_id = ?", userID).Scan(&profiles); err != nil {
+		return 0, err
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sync_environments WHERE user_id = ?", userID).Scan(&envs); err != nil {
+		return 0, err
+	}
+	return profiles + envs, nil
 }
 
 func getItem(ctx context.Context, tx *sql.Tx, table, kind string, userID int64, id string) (*Item, error) {

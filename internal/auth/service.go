@@ -71,7 +71,7 @@ func (s *Service) CreateUser(ctx context.Context, username, password string, adm
 	if err := ValidatePassword(password); err != nil {
 		return nil, err
 	}
-	hash, err := s.Hasher.Hash(password)
+	hash, err := s.Hasher.Hash(ctx, password)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +91,7 @@ func (s *Service) SetPassword(ctx context.Context, username, password string) er
 	if err != nil {
 		return err
 	}
-	hash, err := s.Hasher.Hash(password)
+	hash, err := s.Hasher.Hash(ctx, password)
 	if err != nil {
 		return err
 	}
@@ -124,13 +124,19 @@ func (s *Service) Login(ctx context.Context, username, password, userAgent strin
 	}
 	u, err := s.Store.UserByUsername(ctx, username)
 	if errors.Is(err, ErrNotFound) {
-		s.Hasher.VerifyDummy(password)
+		if err := s.Hasher.VerifyDummy(ctx, password); err != nil {
+			return nil, err
+		}
 		return nil, ErrInvalidCredentials
 	}
 	if err != nil {
 		return nil, err
 	}
-	if !s.Hasher.Verify(password, u.PasswordHash) || u.Disabled {
+	ok, err := s.Hasher.Verify(ctx, password, u.PasswordHash)
+	if err != nil {
+		return nil, err
+	}
+	if !ok || u.Disabled {
 		return nil, ErrInvalidCredentials
 	}
 	family, err := newFamilyID()
